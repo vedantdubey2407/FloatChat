@@ -4,16 +4,35 @@ import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import ReactMarkdown from 'react-markdown';
 import { NexusProvider, useNexus } from '@/context/NexusContext';
-import { MaritimeEntity, EntityType } from '@/types/nexus';
+import { apiPost, errorMessage } from '@/lib/api';
+import { formatCoord } from '@/lib/geo';
+import type { EntityType, MaritimeEntity } from '@/types/nexus';
+import type { TacticalMarker } from '@/types/tactical';
 
 const TacticalGlobe = dynamic(() => import('@/components/TacticalGlobe'), { ssr: false });
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+type Tool = 'SELECT' | 'SHIP' | 'STORM' | 'PIRACY' | 'POLITICAL';
+
+const DEFAULT_RADIUS_NM: Record<Exclude<Tool, 'SELECT'>, number> = { SHIP: 0, STORM: 300, PIRACY: 200, POLITICAL: 500 };
+const DEFAULT_NAMES: Record<Exclude<Tool, 'SELECT'>, string> = {
+  SHIP: 'Ship',
+  STORM: 'Storm',
+  PIRACY: 'Piracy Zone',
+  POLITICAL: 'Sanction Zone',
+};
+
+function riskLevel(score: number): { label: string; color: string } {
+  if (score >= 200) return { label: 'CRITICAL', color: 'text-red-400' };
+  if (score >= 75) return { label: 'HIGH', color: 'text-orange-400' };
+  if (score > 0) return { label: 'ELEVATED', color: 'text-yellow-400' };
+  return { label: 'LOW', color: 'text-green-400' };
+}
 
 function SituationRoomContent() {
-  const { entities, interactions, addEntity, updateEntityPosition, snapshot } = useNexus();
+  const { entities, interactions, globalRiskScore, addEntity, updateEntityPosition, removeEntity, clearEntities, snapshot } =
+    useNexus();
 
-  const [selectedTool, setSelectedTool] = useState<EntityType | 'SELECT'>('SELECT');
+  const [selectedTool, setSelectedTool] = useState<Tool>('SELECT');
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -26,73 +45,64 @@ function SituationRoomContent() {
       return;
     }
 
-    const newId = `${selectedTool.toLowerCase()}-${Date.now()}`;
-
-    const baseEntity: MaritimeEntity = {
+    const newId = `${selectedTool.toLowerCase()}-${crypto.randomUUID().slice(0, 8)}`;
+    const entity: MaritimeEntity = {
       id: newId,
       type: selectedTool as EntityType,
-      name: `${selectedTool} ${entities.filter(e => e.type === selectedTool).length + 1}`,
+      name: `${DEFAULT_NAMES[selectedTool]} ${entities.filter((e) => e.type === selectedTool).length + 1}`,
       isActive: true,
       position: coords,
-      radiusNm: selectedTool === 'STORM' ? 300 : selectedTool === 'POLITICAL' ? 500 : 50,
-      severity: 'MODERATE',
-      attributes: { cargoValue: 100 }
+      radiusNm: DEFAULT_RADIUS_NM[selectedTool],
+      severity: selectedTool === 'POLITICAL' || selectedTool === 'PIRACY' ? 'CRITICAL' : 'MODERATE',
+      attributes: selectedTool === 'SHIP' ? { cargoValue: 100 } : {},
     };
+    addEntity(entity);
+  };
 
-    if (selectedTool === 'POLITICAL') {
-      baseEntity.name = 'Sanction Zone';
-      baseEntity.severity = 'CRITICAL';
-    }
-
-    addEntity(baseEntity);
-    setSelectedEntityId(newId);
+  const deleteSelected = () => {
+    if (!selectedEntityId) return;
+    removeEntity(selectedEntityId);
+    setSelectedEntityId(null);
   };
 
   const handleEntitySelect = (id: string) => {
+    // While deploying, clicking an existing marker drops the new asset on top of it
+    const target = entities.find((e) => e.id === id);
+    if (selectedTool !== 'SELECT' && target) {
+      handleGlobeClick(target.position);
+      return;
+    }
     setSelectedEntityId(id);
     setSelectedTool('SELECT');
   };
 
-  const visualEntities = entities.map(e => ({
-    ...e,
-    isSelected: e.id === selectedEntityId
+  const visualEntities: TacticalMarker[] = entities.map((e) => ({
+    id: e.id,
+    type: e.type,
+    position: e.position,
+    name: e.name,
+    radiusNm: e.radiusNm,
+    severity: e.severity,
+    isSelected: e.id === selectedEntityId,
   }));
+  const selectedEntity = entities.find((e) => e.id === selectedEntityId) ?? null;
+  const risk = riskLevel(globalRiskScore);
 
   const triggerAI = async () => {
     setIsAnalyzing(true);
     setAiAnalysis(null);
-
     try {
-      const payload = {
-        entities: snapshot.entities,
-        active_interactions: snapshot.active_interactions,
-        global_risk_score: snapshot.global_risk_score
-      };
-
-      const response = await fetch(`${API_BASE_URL}/analyze-situation`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (!response.ok) throw new Error(`AI Uplink Failed: ${response.statusText}`);
-      const data = await response.json();
+      const data = await apiPost<{ analysis: string }>('/analyze-situation', snapshot);
       setAiAnalysis(data.analysis);
-
     } catch (error) {
-      setAiAnalysis(`
-## SYSTEM OFFLINE
-Connection to Nexus Intelligence failed.
-
-${String(error)}
-      `);
+      setAiAnalysis(`## NEXUS OFFLINE\n${errorMessage(error)}`);
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   return (
-    <div className="w-full h-screen bg-gradient-to-br from-gray-950 via-black to-blue-950/30 flex overflow-hidden relative">
+    <div className="w-full min-h-screen lg:h-screen pt-16 bg-gradient-to-br from-gray-950 via-black to-blue-950/30 flex flex-col lg:flex-row lg:overflow-hidden relative">
       {/* Subtle grid background */}
       <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.03)_1px,transparent_1px)] bg-[size:20px_20px] pointer-events-none" />
 
@@ -101,7 +111,7 @@ ${String(error)}
       <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-blue-500/5 rounded-full blur-3xl" />
 
       {/* LEFT TOOLBAR - Enhanced Tactical Panel */}
-      <aside className="w-80 bg-gradient-to-b from-gray-900/95 to-black/95 border-r border-white/10 pt-24 pb-4 px-5 flex flex-col gap-8 shadow-2xl backdrop-blur-sm z-20">
+      <aside className="w-full lg:w-80 bg-gradient-to-b from-gray-900/95 to-black/95 border-b lg:border-b-0 lg:border-r border-white/10 py-5 px-5 flex flex-col gap-6 shadow-2xl backdrop-blur-sm z-20 lg:overflow-y-auto custom-scrollbar">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <div className="w-2 h-6 bg-gradient-to-b from-cyan-500 to-blue-500 rounded-full" />
@@ -109,7 +119,7 @@ ${String(error)}
               Nexus Command Interface
             </h1>
           </div>
-          <p className="text-gray-400 text-[10px] tracking-widest font-medium">TACTICAL CONTROL PANEL v2.1</p>
+          <p className="text-gray-400 text-[10px] tracking-widest font-medium">BUILD A SCENARIO, THEN ASK NEXUS AI</p>
         </div>
 
         <section className="space-y-3">
@@ -152,23 +162,26 @@ ${String(error)}
               <span className="text-gray-400 text-[10px] uppercase tracking-wider">Active Tool</span>
               <span className="text-cyan-400 font-bold text-sm animate-pulse">{selectedTool}</span>
             </div>
-            <div className="text-xs text-gray-300 space-y-1">
-              {selectedTool === 'SELECT' && selectedEntityId ? (
-                <div className="flex items-center gap-2">
-                  <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
-                  <span className="text-green-400">Item selected — click map to move</span>
+            {selectedEntity ? (
+              <div className="text-xs text-gray-300 space-y-2">
+                <div className="text-green-400 font-bold">{selectedEntity.name}</div>
+                <div className="font-mono text-gray-400">{formatCoord(selectedEntity.position.lat, selectedEntity.position.lng)}</div>
+                {selectedEntity.radiusNm > 0 && <div className="text-gray-400">Radius: {selectedEntity.radiusNm} nm</div>}
+                <p className="text-gray-400">Click the globe to move it.</p>
+                <div className="flex gap-2 pt-1">
+                  <button type="button" onClick={deleteSelected} className="px-3 py-1 rounded bg-red-600/80 hover:bg-red-600 text-white font-bold">
+                    Remove
+                  </button>
+                  <button type="button" onClick={() => setSelectedEntityId(null)} className="px-3 py-1 rounded bg-gray-700 hover:bg-gray-600">
+                    Deselect
+                  </button>
                 </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <div className="w-1.5 h-1.5 bg-cyan-500 rounded-full" />
-                  <span>
-                    {selectedTool === 'SELECT'
-                      ? 'Select an entity to reposition'
-                      : 'Click on globe to deploy'}
-                  </span>
-                </div>
-              )}
-            </div>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-300">
+                {selectedTool === 'SELECT' ? 'Click a marker on the globe to select it.' : 'Click on the globe to deploy.'}
+              </p>
+            )}
           </div>
 
           {/* Entity Counter */}
@@ -179,27 +192,34 @@ ${String(error)}
                 {entities.length}
               </span>
             </div>
-            <div className="h-1 w-full bg-gray-800 rounded-full mt-2 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(entities.length * 10, 100)}%` }}
-              />
-            </div>
+            {entities.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearEntities();
+                  setSelectedEntityId(null);
+                  setAiAnalysis(null);
+                }}
+                className="mt-2 w-full py-1.5 text-xs rounded border border-white/10 text-gray-400 hover:text-white hover:border-white/20"
+              >
+                Clear map
+              </button>
+            )}
           </div>
         </div>
       </aside>
 
       {/* CENTER GLOBE - Enhanced with HUD Elements */}
-      <main className={`flex-1 relative ${selectedTool !== 'SELECT' ? 'cursor-crosshair' : 'cursor-default'}`}>
+      <section className={`flex-1 h-[60vh] lg:h-full relative ${selectedTool !== 'SELECT' ? 'cursor-crosshair' : 'cursor-default'}`}>
         <TacticalGlobe
-          activeScenario={null}
           scenarioMarkers={visualEntities}
           onGlobeClick={handleGlobeClick}
-          onStormSelect={handleEntitySelect}
+          onMarkerSelect={handleEntitySelect}
+          showFleet={false}
         />
 
         {/* HUD Overlay */}
-        <div className="absolute top-6 left-6 right-6">
+        <div className="absolute top-4 left-4 right-4 pointer-events-none">
           <div className="flex items-center justify-between">
             <div className="bg-black/60 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
               <div className="flex items-center gap-3">
@@ -210,21 +230,23 @@ ${String(error)}
 
             <div className="bg-black/60 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
               <div className="text-sm">
-                <span className="text-gray-400">Risk Level: </span>
-                <span className="text-yellow-400 font-bold">ELEVATED</span>
+                <span className="text-gray-400">Risk: </span>
+                <span className={`${risk.color} font-bold`}>{risk.label}</span>
+                <span className="text-gray-500 font-mono"> ({globalRiskScore})</span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Coordinates Display */}
-        <div className="absolute bottom-6 left-6 bg-black/60 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
-          <div className="text-xs text-gray-400">Click coordinates to deploy</div>
+        <div className="absolute bottom-4 left-4 bg-black/60 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl text-xs text-gray-400">
+          {selectedTool === 'SELECT'
+            ? 'Click a marker to select it, then click the globe to move it'
+            : `Click the globe to deploy a ${DEFAULT_NAMES[selectedTool].toLowerCase()}`}
         </div>
-      </main>
+      </section>
 
       {/* RIGHT PANEL - Enhanced Intelligence Display */}
-      <aside className="w-96 bg-gradient-to-b from-gray-900/95 to-black/95 border-l border-white/10 pt-24 pb-6 px-6 flex flex-col shadow-2xl backdrop-blur-sm z-20">
+      <aside className="w-full lg:w-96 bg-gradient-to-b from-gray-900/95 to-black/95 border-t lg:border-t-0 lg:border-l border-white/10 py-5 px-6 flex flex-col shadow-2xl backdrop-blur-sm z-20 lg:overflow-y-auto custom-scrollbar">
         <div className="space-y-1 mb-6">
           <div className="flex items-center gap-2">
             <div className="w-2 h-6 bg-gradient-to-b from-purple-500 to-pink-500 rounded-full" />
@@ -251,19 +273,19 @@ ${String(error)}
                 <div className="w-8 h-8 border-2 border-gray-600 rounded-full flex items-center justify-center mb-2">
                   <div className="w-4 h-4 border-2 border-gray-600 rounded-full" />
                 </div>
-                <p className="text-xs tracking-widest">ALL SYSTEMS NOMINAL</p>
-                <p className="text-[10px] mt-1">No active threats detected</p>
+                <p className="text-xs tracking-widest">NO CONFLICTS</p>
+                <p className="text-[10px] mt-1">Place a ship inside a storm, piracy or sanction zone</p>
               </div>
             ) : (
               interactions.map(i => (
                 <div
                   key={i.id}
-                  className="p-3 rounded-lg bg-gradient-to-r from-red-900/20 to-transparent border-l-4 border-red-500 backdrop-blur-sm animate-fadeIn"
+                  className="p-3 rounded-lg bg-gradient-to-r from-red-900/20 to-transparent border-l-4 border-red-500 backdrop-blur-sm animate-fade-in"
                 >
                   <div className="flex items-center gap-2 mb-1">
                     <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
                     <strong className="text-red-400 text-xs uppercase tracking-wider">{i.type}</strong>
-                    <span className="text-gray-500 text-[10px] ml-auto">{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                    <span className="text-gray-500 text-[10px] ml-auto">{new Date(i.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                   </div>
                   <p className="text-gray-300 text-xs">{i.description}</p>
                 </div>

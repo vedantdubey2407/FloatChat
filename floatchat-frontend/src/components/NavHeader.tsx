@@ -2,101 +2,141 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { Menu, X } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/api';
+
+const LINKS = [
+  { href: '/live-ops', label: 'Live Ops', icon: '🌍', active: 'bg-blue-600 shadow-[0_0_15px_rgba(37,99,235,0.5)]' },
+  { href: '/war-room', label: 'War Room', icon: '🚨', active: 'bg-red-600 shadow-[0_0_15px_rgba(220,38,38,0.5)]' },
+  { href: '/situation-room', label: 'Situation Room', icon: '🧠', active: 'bg-indigo-600 shadow-[0_0_15px_rgba(79,70,229,0.5)]' },
+  { href: '/ecology', label: 'Marine Bio', icon: '🦈', active: 'bg-teal-600 shadow-[0_0_15px_rgba(13,148,136,0.5)]' },
+] as const;
+
+type BackendStatus = 'checking' | 'online' | 'waking' | 'offline';
+
+const STATUS_STYLE: Record<BackendStatus, { label: string; dot: string; text: string }> = {
+  checking: { label: 'CONNECTING', dot: 'bg-slate-400', text: 'text-slate-300' },
+  online: { label: 'ONLINE', dot: 'bg-emerald-500', text: 'text-emerald-400' },
+  waking: { label: 'WAKING UP', dot: 'bg-amber-400', text: 'text-amber-300' },
+  offline: { label: 'OFFLINE', dot: 'bg-red-500', text: 'text-red-400' },
+};
+
+/** Pings /health, which also wakes a sleeping free-tier backend. */
+function useBackendStatus(): BackendStatus {
+  const [status, setStatus] = useState<BackendStatus>('checking');
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const ping = async (attempt: number) => {
+      const controller = new AbortController();
+      const abort = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal });
+        if (!cancelled) setStatus(res.ok ? 'online' : 'offline');
+        if (res.ok) return;
+      } catch {
+        if (!cancelled) setStatus(attempt < 8 ? 'waking' : 'offline');
+      } finally {
+        clearTimeout(abort);
+      }
+      if (!cancelled && attempt < 8) timer = setTimeout(() => ping(attempt + 1), 8000);
+    };
+
+    ping(0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  return status;
+}
 
 export default function NavHeader() {
   const pathname = usePathname();
+  const status = useBackendStatus();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const style = STATUS_STYLE[status];
 
   return (
-    // ✅ Added 'z-50' to ensure it stays on top
-    <header className="fixed top-0 left-0 w-full z-50 flex items-center justify-between px-6 h-20 bg-slate-950/80 backdrop-blur-md border-b border-white/10 pointer-events-none">
-      
-      {/* 1. BRANDING */}
-      <div className="flex items-center gap-4 pointer-events-auto">
-        <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center shadow-[0_0_20px_rgba(37,99,235,0.5)] shrink-0">
-          <span className="text-2xl">⚓</span>
-        </div>
-        
-        <div className="flex flex-col justify-center">
-          <h1 className="text-white font-bold tracking-wider text-xl leading-none">
-            FLOAT<span className="text-blue-400">CHAT</span>
-          </h1>
-          <p className="text-blue-300/60 text-[10px] tracking-[0.2em] uppercase mt-1 whitespace-nowrap">
-            Naval Intelligence System
-          </p>
-        </div>
-      </div>
-
-      {/* 2. NAVIGATION */}
-      <nav className="absolute left-1/2 -translate-x-1/2 hidden md:flex items-center gap-1 p-1 bg-white/5 border border-white/10 rounded-full backdrop-blur-xl pointer-events-auto">
-        
-        {/* LINK 1: LIVE OPS */}
-        <Link 
-          href="/" 
-          className={`px-5 py-2 rounded-full text-xs font-bold transition-all whitespace-nowrap ${
-            pathname === '/' ? 'bg-blue-600 text-white shadow-lg' : 'text-gray-400 hover:text-white hover:bg-white/5'
-          }`}
-        >
-          🌍 LIVE OPS
-        </Link>
-
-        {/* LINK 2: WAR ROOM */}
-        <Link 
-          href="/war-room" 
-          className={`px-5 py-2 rounded-full text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-            pathname === '/war-room' ? 'bg-red-600 text-white shadow-[0_0_15px_rgba(220,38,38,0.5)]' : 'text-gray-400 hover:text-red-400 hover:bg-red-900/10'
-          }`}
-        >
-          🚨 WAR ROOM
-        </Link>
-
-        {/* LINK 3: SITUATION ROOM */}
-        <Link 
-          href="/situation-room" 
-          className={`px-5 py-2 rounded-full text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-            pathname === '/situation-room' ? 'bg-indigo-600 text-white shadow-[0_0_15px_rgba(79,70,229,0.5)]' : 'text-gray-400 hover:text-indigo-400 hover:bg-indigo-900/10'
-          }`}
-        >
-          🧠 SITUATION ROOM
-        </Link>
-
-        {/* ✅ LINK 4: MARINE BIO (NEW) */}
-        <Link 
-          href="/ecology" 
-          className={`px-5 py-2 rounded-full text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-            pathname === '/ecology' ? 'bg-teal-600 text-white shadow-[0_0_15px_rgba(13,148,136,0.5)]' : 'text-gray-400 hover:text-teal-400 hover:bg-teal-900/10'
-          }`}
-        >
-          🦈 MARINE BIO
-        </Link>
-
-      </nav>
-
-      {/* 3. STATUS & ACTIONS */}
-      <div className="flex gap-6 items-center pointer-events-auto">
-        
-        {/* SHOW PLANNER BUTTON (Only on Live Ops page) */}
-        {pathname === '/' && (
-            <button 
-              onClick={() => window.dispatchEvent(new CustomEvent('TOGGLE_PLANNER'))}
-              className="hidden lg:block px-4 py-2 bg-blue-900/30 border border-blue-500/30 rounded text-blue-300 text-xs font-bold uppercase hover:bg-blue-900/50 transition-colors active:scale-95 cursor-pointer"
-            >
-              Enable Route Planner
-            </button>
-        )}
-
-        <div className="h-8 w-px bg-white/10 hidden lg:block"></div>
-
-        <div className="flex flex-col items-end">
-          <span className="text-[10px] text-gray-500 font-mono tracking-widest uppercase">SYSTEM STATUS</span>
-          <span className="text-emerald-400 text-xs font-bold flex items-center gap-2 tracking-wider">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+    <header className="fixed top-0 left-0 w-full z-50 h-16 bg-slate-950/85 backdrop-blur-md border-b border-white/10">
+      <div className="h-full px-4 md:px-6 flex items-center justify-between gap-4">
+        <Link href="/" className="flex items-center gap-3 shrink-0" onClick={() => setMenuOpen(false)}>
+          <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center shadow-[0_0_20px_rgba(37,99,235,0.5)]">
+            <span className="text-xl" aria-hidden>
+              ⚓
             </span>
-            ONLINE
-          </span>
+          </div>
+          <div className="flex flex-col">
+            <span className="text-white font-bold tracking-wider text-lg leading-none">
+              FLOAT<span className="text-blue-400">CHAT</span>
+            </span>
+            <span className="hidden sm:block text-blue-300/60 text-[10px] tracking-[0.2em] uppercase mt-1">
+              Marine Intelligence
+            </span>
+          </div>
+        </Link>
+
+        <nav
+          aria-label="Main"
+          className="hidden md:flex items-center gap-1 p-1 bg-white/5 border border-white/10 rounded-full"
+        >
+          {LINKS.map((link) => {
+            const isActive = pathname === link.href;
+            return (
+              <Link
+                key={link.href}
+                href={link.href}
+                aria-current={isActive ? 'page' : undefined}
+                className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+                  isActive ? `${link.active} text-white` : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span aria-hidden>{link.icon}</span> {link.label.toUpperCase()}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="flex items-center gap-3">
+          <div className="flex flex-col items-end" title={`Backend: ${API_BASE_URL}`}>
+            <span className="hidden sm:block text-[10px] text-gray-500 font-mono tracking-widest">API</span>
+            <span className={`${style.text} text-xs font-bold flex items-center gap-2 tracking-wider`}>
+              <span className={`h-2 w-2 rounded-full ${style.dot} ${status !== 'offline' ? 'animate-pulse' : ''}`} />
+              {style.label}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="md:hidden p-2 rounded-lg border border-white/10 text-gray-300"
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
       </div>
+
+      {menuOpen && (
+        <nav aria-label="Mobile" className="md:hidden border-b border-white/10 bg-slate-950/95 px-4 pb-4 flex flex-col gap-1">
+          {LINKS.map((link) => (
+            <Link
+              key={link.href}
+              href={link.href}
+              onClick={() => setMenuOpen(false)}
+              className={`px-4 py-3 rounded-lg text-sm font-bold ${
+                pathname === link.href ? `${link.active} text-white` : 'text-gray-300 hover:bg-white/5'
+              }`}
+            >
+              <span aria-hidden>{link.icon}</span> {link.label}
+            </Link>
+          ))}
+        </nav>
+      )}
     </header>
   );
 }

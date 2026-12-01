@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import ReactMarkdown from 'react-markdown';
 import {
@@ -23,16 +23,14 @@ import {
   Download,
   Share2,
   BookOpen,
-  Layers,
   Navigation,
   Clock,
   BarChart,
-  Filter,
   Activity,
-  Cloud,
-  Wind,
   ThermometerSun
 } from 'lucide-react';
+import { apiPost, errorMessage } from '@/lib/api';
+import { formatCoord } from '@/lib/geo';
 
 // Client-only globe
 const SpeciesGlobe = dynamic(
@@ -47,7 +45,7 @@ const SpeciesGlobe = dynamic(
   }
 );
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+type Year = 'Current' | '2030' | '2050' | '2100';
 
 interface SpeciesData {
   scientific_name: string;
@@ -57,6 +55,7 @@ interface SpeciesData {
   temperature_preference: string;
   educational_brief: string;
   detailed_explanation: string;
+  error?: string | null;
 }
 
 interface MapPoint {
@@ -65,7 +64,21 @@ interface MapPoint {
   label?: string;
   color?: string;
   type?: string;
-  details?: any;
+  details?: { date?: string; dataset?: string; institution?: string; year?: number | null };
+}
+
+interface SpeciesMapResult {
+  scientific_name: string;
+  count: number;
+  points: MapPoint[];
+  error?: string | null;
+}
+
+interface AnalysisOverrides {
+  offset?: number;
+  year?: Year;
+  fishing?: number;
+  pollution?: number;
 }
 interface SuitabilityResult {
   status: string;
@@ -90,15 +103,16 @@ interface SuitabilityResult {
     key_risk: string;
     explanation: string;
   };
-  // ✅ Backward Compatibility Fields (Fixes your errors)
   reason?: string;
-  climate_impacts?: string[]; // <--- This line fixes the error
+  climate_impacts?: string[];
   live_waves?: number;
   live_wind?: number;
   season?: string;
   bio_range?: string;
+  data_source?: string;
   error?: string;
 }
+
 export default function SpeciesPanel() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -115,8 +129,9 @@ export default function SpeciesPanel() {
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
   const [timeRange, setTimeRange] = useState<'all' | 'recent' | 'historical'>('all');
-  const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
-  const [year, setYear] = useState('Current');
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [year, setYear] = useState<Year>('Current');
+  const [analysisPoint, setAnalysisPoint] = useState<MapPoint | null>(null);
   const [fishingPressure, setFishingPressure] = useState(0.0);
   const [pollutionLevel, setPollutionLevel] = useState(0.0);
 
@@ -137,198 +152,94 @@ export default function SpeciesPanel() {
     setErrors(prev => prev.filter((_, i) => i !== index));
   }, []);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!query.trim()) return;
+  const runSearch = async (rawTerm: string) => {
+    const term = rawTerm.trim();
+    if (!term || loading) return;
 
+    setQuery(term);
     setLoading(true);
     setData(null);
     setMapPoints([]);
     setObsCount(0);
     setSuitability(null);
+    setAnalysisPoint(null);
     setSimOffset(0);
+    setYear('Current');
     setIsSimulationMode(false);
     setViewMode('3D');
     setErrors([]);
+    setSearchHistory((prev) => [term, ...prev.filter((q) => q !== term)].slice(0, 5));
 
     try {
-      setSearchHistory(prev => [query, ...prev.filter(q => q !== query).slice(0, 4)]);
-
-      // 1. Fetch Biology
-      const res = await fetch(`${API_BASE_URL}/species-info`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query })
-      });
-
-      if (!res.ok) {
-        throw new Error(`Biology API error: ${res.status}`);
-      }
-
-      const bio = await res.json();
+      // 1. Biology profile (LLM)
+      const bio = await apiPost<SpeciesData>('/species-info', { query: term });
       setData(bio);
+      if (bio.error) addError({ message: bio.error });
 
-      // 2. Fetch Map Data
-      const mapRes = await fetch(`${API_BASE_URL}/species-map`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query })
-      });
-
-      console.log('🌍 /species-map response:', {
-        status: mapRes.status,
-        ok: mapRes.ok
-      });
-
-      if (!mapRes.ok) {
-        throw new Error(`Map API error: ${mapRes.status}`);
-      }
-
-      const mapData = await mapRes.json();
-      console.log('🌍 Map data received:', {
-        keys: Object.keys(mapData),
-        pointsCount: mapData.points?.length || mapData.data?.length || mapData.results?.length || mapData.observations?.length || 0
-      });
-
-      // Robust map data parsing
-      const points = mapData.points || mapData.data || mapData.results || mapData.observations || [];
-
-      if (points.length > 0) {
-        setMapPoints(points);
-        setObsCount(mapData.count || points.length);
+      // 2. Real occurrence records (OBIS): prefer the resolved scientific name
+      const mapQuery = /^[A-Z][a-z]+ [a-z]+/.test(bio.scientific_name) ? bio.scientific_name : term;
+      const mapData = await apiPost<SpeciesMapResult>('/species-map', { query: mapQuery });
+      if (mapData.points.length > 0) {
+        setMapPoints(mapData.points);
+        setObsCount(mapData.count || mapData.points.length);
         setViewMode('MAP');
-        console.log('✅ MAP view unlocked with', points.length, 'points');
-      } else {
-        console.log('⚠️ No map points found');
-        if (mapData.error) {
-          addError({ message: mapData.error });
-        }
+      } else if (mapData.error) {
+        addError({ message: mapData.error });
       }
-    } catch (err: any) {
-      console.error('Search failed', err);
-      addError({
-        message: err.message || 'Failed to fetch species data. Please try again.',
-        status: 500
-      });
+    } catch (err) {
+      addError({ message: errorMessage(err) });
     } finally {
       setLoading(false);
       setActiveSuggestion(null);
     }
   };
 
-  const handleAnalyzeHabitat = async (offset?: number) => {
-    if (!data || mapPoints.length === 0 || analyzing) return;
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    runSearch(query);
+  };
 
-    const offsetToSend = offset !== undefined ? offset : simOffset;
+  const handleAnalyzeHabitat = async (overrides: AnalysisOverrides = {}) => {
+    if (!data || mapPoints.length === 0) return;
+
+    const offset = overrides.offset ?? simOffset;
+    const targetYear = overrides.year ?? year;
+    const fishing = overrides.fishing ?? fishingPressure;
+    const pollution = overrides.pollution ?? pollutionLevel;
+    const target = analysisPoint ?? mapPoints[Math.floor(mapPoints.length / 2)];
 
     setAnalyzing(true);
     setErrors([]);
-
-    const targetPoint = mapPoints[Math.floor(mapPoints.length / 2)];
-
     try {
-      console.log('📤 Sending analysis request with temp_offset:', offsetToSend);
-
-      const res = await fetch(`${API_BASE_URL}/analyze-suitability`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          species_temp_str: data?.temperature_preference || "10-25",
-          lat: targetPoint.lat,
-          lng: targetPoint.lng,
-
-          year: year,
-          temp_offset: offsetToSend,
-          fishing_pressure: fishingPressure,
-          pollution_level: pollutionLevel,
-
-          ph_offset: 0.0,
-          oxygen_offset: 0.0
-        })
-
-
+      const result = await apiPost<SuitabilityResult>('/analyze-suitability', {
+        species_temp_str: data.temperature_preference && data.temperature_preference !== 'N/A' ? data.temperature_preference : '10-25',
+        lat: target.lat,
+        lng: target.lng,
+        year: targetYear,
+        temp_offset: offset,
+        fishing_pressure: fishing,
+        pollution_level: pollution,
+        ph_offset: 0,
+        oxygen_offset: 0,
       });
-
-      if (!res.ok) {
-        throw new Error(`Analysis API error: ${res.status}`);
-      }
-
-      const result = await res.json();
-      console.log('📥 Received suitability result:', result);
-
-      // ✅ Ensure all required fields exist with proper fallbacks
-      const validatedResult: SuitabilityResult = {
-        status: result.status || 'error',
-        score: (result.score?.toUpperCase() || 'LOW') as 'HIGH' | 'MEDIUM' | 'LOW',
-        env: {
-          live_temp: result.env?.live_temp ?? 0,
-          sim_temp: result.env?.sim_temp ?? 0,
-          sim_ph: result.env?.sim_ph ?? 8.1,
-          sim_oxy: result.env?.sim_oxy ?? 100,
-          sim_fish: result.env?.sim_fish ?? 'Unknown',
-          sim_poll: result.env?.sim_poll ?? 'Unknown',
-          year: result.env?.year ?? year,
-          bio_range: result.env?.bio_range ?? '',
-          season: result.env?.season ?? ''
-        },
-        prediction: {
-          survival_chance: result.prediction?.survival_chance ?? 'Unknown',
-          population_trend: result.prediction?.population_trend ?? 'Unknown',
-          key_risk: result.prediction?.key_risk ?? 'Unknown',
-          explanation: result.prediction?.explanation ?? 'No analysis available'
-        },
-        // ✅ Include new fields
-        reason: result.reason || result.prediction?.explanation || '',
-        climate_impacts: result.climate_impacts || [],
-        live_waves: result.live_waves ?? result.env?.live_waves ?? 0,
-        live_wind: result.live_wind ?? result.env?.live_wind ?? 0,
-        season: result.season ?? result.env?.season,
-        bio_range: result.bio_range ?? result.env?.bio_range,
-        error: result.error
-      };
-
-      setSuitability(validatedResult);
-      setIsSimulationMode(offsetToSend !== 0 || year !== 'Current');
-
-    } catch (error: any) {
-      console.error("Suitability analysis failed", error);
-      addError({
-        message: error.message || 'Habitat analysis failed. Please try again.',
-        status: 500
-      });
-      setSuitability(null);
+      setSuitability(result);
+      setIsSimulationMode(offset !== 0 || targetYear !== 'Current' || fishing > 0 || pollution > 0);
+    } catch (error) {
+      addError({ message: errorMessage(error) });
     } finally {
       setAnalyzing(false);
     }
   };
-  const handleSliderChange = (value: number) => {
-    setSimOffset(value);
 
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-    }
-
-    if (value !== 0 && !analyzing) {
-      const timer = setTimeout(() => {
-        handleAnalyzeHabitat(value);
-      }, 500);
-
-      setDebounceTimer(timer);
-    } else if (value === 0 && suitability) {
-      handleAnalyzeHabitat(0);
-    }
+  /** Debounced re-analysis while sliders are being dragged */
+  const scheduleAnalysis = (overrides: AnalysisOverrides) => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    debounceTimer.current = setTimeout(() => handleAnalyzeHabitat(overrides), 500);
   };
 
   const handleQuickSearch = (species: string) => {
-    setQuery(species);
     setActiveSuggestion(species);
-    setTimeout(() => {
-      const form = document.querySelector('form');
-      if (form) {
-        const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
-        form.dispatchEvent(submitEvent);
-      }
-    }, 100);
+    runSearch(species);
   };
 
   const handleExportData = async () => {
@@ -354,7 +265,7 @@ export default function SpeciesPanel() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${data.scientific_name.replace(' ', '_')}_${new Date().getTime()}.json`;
+      a.download = `${data.scientific_name.replace(/\s+/g, '_')}_${Date.now()}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -383,26 +294,8 @@ export default function SpeciesPanel() {
         console.error('Share failed', error);
       }
     } else {
-      navigator.clipboard.writeText(shareData.url);
-      alert('Link copied to clipboard!');
-    }
-  };
-
-  const getScoreColor = (score: 'HIGH' | 'MEDIUM' | 'LOW') => {
-    switch (score) {
-      case 'HIGH': return 'bg-green-500/20 text-green-400 border-green-500/30';
-      case 'MEDIUM': return 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30';
-      case 'LOW': return 'bg-red-500/20 text-red-400 border-red-500/30';
-      default: return 'bg-gray-500/20 text-gray-400 border-gray-500/30';
-    }
-  };
-
-  const getScoreEmoji = (score: 'HIGH' | 'MEDIUM' | 'LOW') => {
-    switch (score) {
-      case 'HIGH': return '🌊';
-      case 'MEDIUM': return '🌡️';
-      case 'LOW': return '🚫';
-      default: return '❓';
+      await navigator.clipboard.writeText(shareData.url);
+      window.alert('Link copied to clipboard!');
     }
   };
 
@@ -428,26 +321,13 @@ export default function SpeciesPanel() {
     });
   }, [mapPoints, timeRange]);
 
-  // Auto-detect view mode when data loads
-  useEffect(() => {
-    if (mapPoints.length > 0) {
-      setViewMode('MAP');
-    } else if (data) {
-      setViewMode('3D');
-    }
-  }, [mapPoints.length, data]);
-
-  // Cleanup debounce timer
-  useEffect(() => {
-    return () => {
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
-    };
-  }, [debounceTimer]);
+  // Cancel a pending debounced analysis on unmount
+  useEffect(() => () => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+  }, []);
 
   return (
-    <div className="w-full min-h-screen bg-slate-950 text-white flex flex-col px-4 md:px-6 pb-6 pt-16 md:pt-24 overflow-hidden relative">
+    <div className="w-full min-h-screen bg-slate-950 text-white flex flex-col px-4 md:px-6 pb-6 pt-20 md:pt-24 overflow-hidden relative">
       <div className="fixed inset-0 bg-gradient-to-br from-slate-950 via-blue-950/50 to-slate-950 -z-10" />
       <div className="fixed inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(59,130,246,0.1),transparent_50%)] -z-10" />
       <div className="fixed inset-0 bg-[radial-gradient(circle_at_70%_80%,rgba(6,182,212,0.05),transparent_50%)] -z-10" />
@@ -650,13 +530,15 @@ export default function SpeciesPanel() {
                     <span className="text-5xl">🐠</span>
                   </div>
                   <p className="text-sm font-medium text-blue-400 uppercase tracking-widest mb-2">
-                    3D Specimen Viewer
+                    Species Overview
                   </p>
-                  {obsCount === 0 && data && (
-                    <p className="text-xs text-slate-500 mt-2 max-w-60 mx-auto">
-                      Species found! Switch to map view for occurrence data
-                    </p>
-                  )}
+                  <p className="text-xs text-slate-500 mt-2 max-w-60 mx-auto">
+                    {!data
+                      ? 'Search a species to map where it has been observed.'
+                      : obsCount > 0
+                        ? 'Switch to Global Map to see real OBIS sightings.'
+                        : 'No mapped sightings for this species, so habitat analysis needs a map.'}
+                  </p>
                 </div>
               </div>
             )}
@@ -665,7 +547,7 @@ export default function SpeciesPanel() {
             {viewMode === 'MAP' && (
               <div className="absolute inset-0">
                 {mapPoints.length > 0 && filteredPoints.length > 0 ? (
-                  <SpeciesGlobe markers={filteredPoints} />
+                  <SpeciesGlobe markers={filteredPoints} onSelect={(p) => setAnalysisPoint(p)} />
                 ) : (
                   <div className="absolute inset-0 flex items-center justify-center">
                     <div className="text-center">
@@ -707,17 +589,19 @@ export default function SpeciesPanel() {
 
                     {/* RESULT CARD WITH SIMULATION */}
                     {suitability && (
-                      <div className="bg-slate-900/95 backdrop-blur-md border border-white/10 p-5 rounded-2xl w-full lg:w-96 shadow-2xl mb-2 animate-in slide-in-from-bottom-5 overflow-hidden">
+                      <div className="bg-slate-900/95 backdrop-blur-md border border-white/10 p-5 rounded-2xl w-full lg:w-96 shadow-2xl mb-2 animate-fade-in overflow-hidden">
 
                         {/* 1. HEADER: Time Machine */}
                         <div className="flex justify-between items-center mb-4 border-b border-white/10 pb-3">
                           <div className="flex gap-1 bg-slate-800 p-1 rounded-lg">
-                            {['Current', '2030', '2050', '2100'].map((yr) => (
+                            {(['Current', '2030', '2050', '2100'] as const).map((yr) => (
                               <button
                                 key={yr}
+                                type="button"
+                                disabled={analyzing}
                                 onClick={() => {
                                   setYear(yr);
-                                  setTimeout(() => handleAnalyzeHabitat(simOffset), 50);
+                                  handleAnalyzeHabitat({ year: yr });
                                 }}
                                 className={`px-2 py-1 text-[10px] font-bold rounded-md transition-all ${(suitability.env?.year || year) === yr
                                     ? 'bg-blue-600 text-white shadow-lg'
@@ -760,6 +644,7 @@ export default function SpeciesPanel() {
                             <div className="space-y-1">
                               <div className="flex justify-between text-xs"><span className="text-slate-400">Temp</span> <span>{suitability.env?.live_temp ?? 'N/A'}°C</span></div>
                               <div className="flex justify-between text-xs"><span className="text-slate-400">pH</span> <span>8.10</span></div>
+                              <div className="flex justify-between text-xs"><span className="text-slate-400">Waves</span> <span>{suitability.live_waves ?? 0} m</span></div>
                             </div>
                           </div>
                           <div className="border-l border-white/10 pl-4">
@@ -790,7 +675,26 @@ export default function SpeciesPanel() {
                         <div className="mb-4 space-y-3 border-t border-white/10 pt-3">
                           <div className="text-[10px] font-bold text-slate-400 uppercase flex justify-between">
                             <span>Human Stressors</span>
-                            <span className="text-xs text-slate-600 font-normal">Manual Adjustment</span>
+                            <span className="text-xs text-slate-600 font-normal">added on top of {suitability.env?.year} preset</span>
+                          </div>
+
+                          {/* Extra warming slider */}
+                          <div>
+                            <div className="flex justify-between text-[10px] text-slate-500 mb-1">
+                              <span>Extra warming</span>
+                              <span className="text-white">{simOffset > 0 ? '+' : ''}{simOffset.toFixed(1)}°C</span>
+                            </div>
+                            <input
+                              type="range" min="-2" max="6" step="0.5"
+                              value={simOffset}
+                              aria-label="Extra warming in degrees Celsius"
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                setSimOffset(v);
+                                scheduleAnalysis({ offset: v });
+                              }}
+                              className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                            />
                           </div>
 
                           {/* Fishing Slider */}
@@ -802,8 +706,12 @@ export default function SpeciesPanel() {
                             <input
                               type="range" min="0" max="1" step="0.1"
                               value={fishingPressure}
-                              onChange={(e) => setFishingPressure(parseFloat(e.target.value))}
-                              onMouseUp={() => handleAnalyzeHabitat(simOffset)}
+                              aria-label="Fishing pressure"
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                setFishingPressure(v);
+                                scheduleAnalysis({ fishing: v });
+                              }}
                               className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-red-500"
                             />
                           </div>
@@ -817,8 +725,12 @@ export default function SpeciesPanel() {
                             <input
                               type="range" min="0" max="1" step="0.1"
                               value={pollutionLevel}
-                              onChange={(e) => setPollutionLevel(parseFloat(e.target.value))}
-                              onMouseUp={() => handleAnalyzeHabitat(simOffset)}
+                              aria-label="Pollution level"
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                setPollutionLevel(v);
+                                scheduleAnalysis({ pollution: v });
+                              }}
                               className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500"
                             />
                           </div>
@@ -834,14 +746,26 @@ export default function SpeciesPanel() {
                             {suitability.prediction?.explanation}
                           </p>
                         </div>
+                        <p className="mt-3 text-[10px] text-slate-500">
+                          Location: {analysisPoint ? formatCoord(analysisPoint.lat, analysisPoint.lng) : 'median sighting'} ·
+                          {' '}Thermal score {suitability.score} · {suitability.data_source ?? 'Open-Meteo'}
+                        </p>
 
                       </div>
                     )}
 
 
                     {/* ANALYZE BUTTON */}
+                    {!suitability && (
+                      <p className="text-[10px] text-slate-300 bg-black/60 px-2 py-1 rounded">
+                        {analysisPoint
+                          ? `Analysing sighting at ${formatCoord(analysisPoint.lat, analysisPoint.lng)}`
+                          : 'Tip: click a sighting on the globe to analyse that spot'}
+                      </p>
+                    )}
                     <div className="flex gap-2 w-full lg:w-auto justify-end">
                       <button
+                        type="button"
                         onClick={() => handleAnalyzeHabitat()}
                         disabled={analyzing}
                         className="bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white text-sm font-medium py-2.5 px-4 rounded-xl shadow-lg flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed group flex-1 lg:flex-none"
@@ -861,7 +785,8 @@ export default function SpeciesPanel() {
 
                       {suitability && (
                         <button
-                          onClick={() => handleAnalyzeHabitat(simOffset)}
+                          type="button"
+                          onClick={() => handleAnalyzeHabitat()}
                           disabled={analyzing}
                           className="p-2.5 rounded-xl border border-slate-700 hover:border-slate-600 disabled:opacity-50 transition-colors flex-none"
                           title="Re-analyze"
@@ -894,7 +819,7 @@ export default function SpeciesPanel() {
                     <div className="flex items-center gap-1 mt-2">
                       <div className="w-2 h-2 bg-amber-400 rounded-full animate-pulse" />
                       <span className="text-xs text-amber-300 font-medium">
-                        Climate Simulation Active (+{simOffset}°C)
+                        Scenario active ({suitability?.env?.year ?? year}{simOffset ? `, ${simOffset > 0 ? '+' : ''}${simOffset}°C` : ''})
                       </span>
                     </div>
                   )}
@@ -994,7 +919,7 @@ export default function SpeciesPanel() {
                   <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-900/30 rounded-lg border border-amber-700/50">
                     <ThermometerSun className="w-4 h-4 text-amber-400" />
                     <span className="text-xs font-medium text-amber-300">
-                      Climate Simulation (+{simOffset}°C)
+                      Scenario: {suitability?.env?.year ?? year}{simOffset ? ` ${simOffset > 0 ? '+' : ''}${simOffset}°C` : ''}
                     </span>
                   </div>
                 )}
@@ -1019,12 +944,11 @@ export default function SpeciesPanel() {
                   </div>
                   <div className="flex-1">
                     <p className="text-sm font-medium text-amber-300 mb-2">
-                      Climate Projection Context (+{simOffset}°C Warming)
+                      Scenario context ({suitability.env?.year})
                     </p>
                     <p className="text-sm text-amber-500/90 leading-relaxed mb-3">
-                      This simulation models potential habitat changes under projected warming conditions.
-                      The analysis considers temperature shifts, potential range expansion/contraction,
-                      and ecological impacts based on IPCC climate scenarios.
+                      This what-if combines live sea-surface temperature at the selected sighting with simplified
+                      warming, acidification, oxygen and human-pressure presets.
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {suitability.climate_impacts.map((impact: string, index: number) => (
@@ -1052,13 +976,13 @@ export default function SpeciesPanel() {
                   </p>
                   <p className="text-sm text-yellow-500/90 leading-relaxed">
                     {isSimulationMode
-                      ? 'Climate simulations are based on IPCC projected warming scenarios and should be interpreted as potential future states, not predictions. Habitat suitability may change with actual climate conditions.'
-                      : 'This analysis is based on established biological records from FishBase and OBIS databases. It provides ecological insights but does not constitute real-time population forecasting or conservation status assessment.'}
+                      ? 'Scenarios add simplified IPCC-style warming, acidification and deoxygenation presets to live sea-surface temperature. Treat results as illustrative what-ifs, not forecasts.'
+                      : 'The species profile is AI-generated and may contain errors. Sighting locations are real records from OBIS. This is not a conservation status assessment.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-4 mt-3 pt-3 border-t border-yellow-800/30">
                     <span className="text-xs text-yellow-600 flex items-center gap-1">
                       <Database className="w-3 h-3" />
-                      Source: {isSimulationMode ? 'Climate Models + FishBase/OBIS' : 'FishBase/OBIS'}
+                      Source: {isSimulationMode ? 'AI profile + OBIS + Open-Meteo + scenario presets' : 'AI profile + OBIS'}
                     </span>
                     <span className="text-xs text-yellow-600 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
@@ -1066,7 +990,7 @@ export default function SpeciesPanel() {
                     </span>
                     <span className="text-xs text-yellow-600 flex items-center gap-1">
                       <BarChart className="w-3 h-3" />
-                      Confidence: {isSimulationMode ? 'Medium (Projection)' : 'High (Current)'}
+                      Confidence: {isSimulationMode ? 'Low (what-if scenario)' : 'Medium (AI summary)'}
                     </span>
                   </div>
                 </div>
@@ -1162,7 +1086,7 @@ export default function SpeciesPanel() {
       <footer className="max-w-7xl mx-auto w-full mt-8 pt-6 border-t border-slate-800/50 text-center text-xs text-slate-600 relative z-10">
         <p className="flex items-center justify-center gap-2">
           <Navigation className="w-3 h-3" />
-          Marine Knowledge Engine v1.0 • Data sourced from FishBase and OBIS • Climate projections based on IPCC models
+          FloatChat Marine Bio • Sightings: OBIS • Sea conditions: Open-Meteo • Profiles: AI-generated
         </p>
       </footer>
     </div>

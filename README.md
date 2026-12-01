@@ -1,214 +1,173 @@
 # 🌊 FloatChat
 
-> An AI-powered marine intelligence & conversational platform built with Next.js, FastAPI, Three.js, and OpenRouter API.
+**AI-powered marine intelligence platform**: live ocean conditions on a 3D globe, an AI chat that flies the camera, AI route briefings, a 170-year hurricane replay, a maritime threat sandbox and a species-survival simulator.
+
+**Live demo:** [float-chat-kohl.vercel.app](https://float-chat-kohl.vercel.app)
+
+![FloatChat landing page](docs/screenshots/landing.jpg)
 
 ---
 
-## ✨ Overview
+## Features
 
-FloatChat is a full-stack AI chat platform with a marine intelligence theme, offering real-time conversational AI, immersive 3D visuals, and a sleek modern UI. It leverages OpenRouter API to interface with multiple large language models and features an animated oceanic interface built with Three.js.
+| Module | Route | What it does |
+|---|---|---|
+| **Live Ops** | `/live-ops` | 3D globe of sea-surface temperature and wave height (live Open-Meteo stations plus a simulated float field). Switch TEMP / PSU / DOXY / WAVES layers, click a point for a *Sentinel* AI hazard scan, and chat with the AI ("fly to the Great Barrier Reef", "zoom out"). **Route Planner:** click two points to get distance, ETA, fuel, live sea state at origin/midpoint/destination, AI risk breakdown and rejected alternatives. Export the session as a PDF mission report. |
+| **War Room** | `/war-room` | *Historical:* replay any Atlantic hurricane season 1851–2024 (NOAA HURDAT2) with a scrubbable timeline, season stats, storm lifecycle analysis and an AI tactical SITREP. *Hypothetical:* inject a hurricane, Somali piracy, a Suez blockage or an Arctic freeze and watch the impact on a simulated fleet. |
+| **Situation Room** | `/situation-room` | Drop ships, storms, piracy and sanction zones on the globe. A conflict engine (haversine distances) detects ships inside threat zones, scores global risk, and the NEXUS AI writes a strategic SITREP. |
+| **Marine Bio** | `/ecology` | Search any species: AI profile plus up to 500 real occurrence records from OBIS on a globe. Pick a sighting and simulate 2030 / 2050 / 2100 conditions, extra warming, fishing and pollution to estimate survival chance. |
+
+| War Room: historical replay | War Room: scenario injection |
+|---|---|
+| ![War Room historical](docs/screenshots/war-room-historical.jpg) | ![War Room scenario](docs/screenshots/war-room-scenario.jpg) |
+
+### Data sources
+
+| Data | Source | Notes |
+|---|---|---|
+| Sea-surface temperature, waves | [Open-Meteo Marine API](https://open-meteo.com/en/docs/marine-weather-api) | Live, free, no key. Points on land fall back to a labelled estimate. |
+| Wind speed | [Open-Meteo Forecast API](https://open-meteo.com/en/docs) | Live |
+| Hurricane tracks | NOAA HURDAT2 (pre-processed into `public/hurricanes.json`) | 1851–2024 |
+| Species sightings | [OBIS](https://obis.org) | Real occurrence records |
+| Place search | OpenStreetMap Nominatim | Rate-limited to 1 req/s |
+| Text generation | [OpenRouter](https://openrouter.ai), `openrouter/free` by default, with automatic fallback | Route briefings, SITREPs, species profiles, chat |
+
+> **Honesty notes:** salinity/oxygen values and the commercial fleet are **simulated** and labelled as such in the UI. All AI text can be wrong; FloatChat is a demo, not a navigation tool.
 
 ---
 
-## 🚀 Features
-
-- **Multi-model AI Chat** — Powered by OpenRouter API, supporting multiple LLMs (GPT-4, Claude, Mistral, and more)
-- **3D Ocean Interface** — Immersive Three.js animated background for a distinctive user experience
-- **Real-time Streaming** — Token-by-token streaming responses for a fluid chat experience
-- **FastAPI Backend** — High-performance Python backend handling LLM routing and API management
-- **Next.js Frontend** — SSR-ready React frontend with fast page loads and smooth navigation
-- **Responsive Design** — Fully mobile-friendly UI across all device sizes
-- **Conversation History** — Persistent chat sessions with history management
-
----
-
-## 🛠️ Tech Stack
+## Tech stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js, React, Tailwind CSS |
-| 3D Graphics | Three.js |
-| Backend | FastAPI (Python) |
-| AI / LLM | OpenRouter API |
-| Deployment | Vercel (frontend), Railway / Render (backend) |
+| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4 |
+| 3D | three.js via `react-globe.gl` |
+| Backend | FastAPI, Pydantic v2, httpx (async) |
+| AI | OpenRouter (OpenAI-compatible SDK) |
+| Hosting | Vercel (frontend), Render (backend) |
+| CI | GitHub Actions: pytest, ESLint, `tsc`, `next build` |
 
 ---
 
-## 📁 Project Structure
+## Project structure
 
 ```
 FloatChat/
-├── frontend/                  # Next.js application
-│   ├── app/                   # App router pages
-│   ├── components/            # Reusable React components
-│   │   ├── Chat/              # Chat window, message bubbles
-│   │   ├── ThreeScene/        # Three.js ocean canvas
-│   │   └── UI/                # Buttons, inputs, modals
-│   ├── lib/                   # API helpers, utilities
-│   └── public/                # Static assets
+├── floatchat-Backend/              FastAPI service
+│   ├── main.py                     Entry point (uvicorn main:app)
+│   ├── app/
+│   │   ├── main.py                 App factory, CORS, routers
+│   │   ├── config.py               Settings from environment variables
+│   │   ├── llm.py                  OpenRouter client + JSON extraction helpers
+│   │   ├── schemas.py              Pydantic request/response models
+│   │   ├── services/               geo (haversine, geocoding), marine (Open-Meteo), obis
+│   │   └── routers/                chat, navigation, intel, species, system
+│   ├── tests/test_api.py           Offline tests (LLM + HTTP mocked)
+│   └── requirements.txt
 │
-├── backend/                   # FastAPI application
-│   ├── main.py                # Entry point & route definitions
-│   ├── routers/               # API route modules
-│   ├── services/              # OpenRouter integration, streaming logic
-│   └── models/                # Pydantic schemas
+├── floatchat-frontend/             Next.js app
+│   ├── src/app/                    Routes: / , /live-ops, /war-room, /situation-room, /ecology
+│   ├── src/components/             GlobeViz, TacticalGlobe, SpeciesGlobe, ChatConsole, …
+│   ├── src/hooks/                  useHurricanePlayback, useAIAnalyst
+│   ├── src/lib/                    api.ts (fetch client), geo.ts, landMask.ts
+│   ├── src/context/                NexusContext (Situation Room state)
+│   └── public/                     hurricanes.json, globe textures
 │
-└── README.md
+└── .github/workflows/ci.yml
 ```
 
 ---
 
-## ⚙️ Getting Started
+## Running locally
 
-### Prerequisites
+**Prerequisites:** Node.js ≥ 20.9, Python ≥ 3.10, an [OpenRouter API key](https://openrouter.ai/keys) (the default free models need no credits).
 
-- Node.js >= 18
-- Python >= 3.10
-- An [OpenRouter API key](https://openrouter.ai/)
-
-### 1. Clone the Repository
+### 1. Backend
 
 ```bash
-git clone https://github.com/vedantdubey2407/FloatChat.git
-cd FloatChat
-```
-
-### 2. Backend Setup
-
-```bash
-cd backend
+cd floatchat-Backend
 python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+source venv/bin/activate            # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-Create a `.env` file in the `backend/` directory:
-
-```env
-OPENROUTER_API_KEY=your_openrouter_api_key_here
-ALLOWED_ORIGINS=http://localhost:3000
-```
-
-Start the FastAPI server:
-
-```bash
+cp .env.example .env                # then put your OPENROUTER_API_KEY in .env
 uvicorn main:app --reload --port 8000
 ```
 
-### 3. Frontend Setup
+API docs: http://localhost:8000/docs
+
+### 2. Frontend
 
 ```bash
-cd frontend
+cd floatchat-frontend
 npm install
-```
-
-Create a `.env.local` file in the `frontend/` directory:
-
-```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
-```
-
-Start the development server:
-
-```bash
+cp .env.example .env.local          # NEXT_PUBLIC_API_URL=http://localhost:8000
 npm run dev
 ```
 
-The app will be available at `http://localhost:3000`.
+Open http://localhost:3000.
 
----
-
-## 🌐 Deployment
-
-### Frontend (Vercel)
+### Checks
 
 ```bash
-# Push to GitHub and import the repo on vercel.com
-# Set NEXT_PUBLIC_API_URL to your deployed backend URL
+cd floatchat-Backend && pip install pytest && python -m pytest -q     # 15 offline tests
+cd floatchat-frontend && npm run lint && npm run typecheck && npm run build
 ```
 
-### Backend (Railway / Render)
+---
 
-```bash
-# Connect your GitHub repo and set the following environment variable:
-# OPENROUTER_API_KEY=your_key
-# Start command: uvicorn main:app --host 0.0.0.0 --port $PORT
-```
+## Environment variables
 
-> ⚠️ **Cold Start Notice (Render Free Tier)**
->
-> The backend is hosted on Render's free plan, which **automatically spins down after 15 minutes of inactivity**.
->
-> When you first open the app or return after a period of no use, the backend may take **30 seconds to 1 minute to wake up**. During this time, chat messages may appear to hang or not respond.
->
-> **What to do:**
-> - Simply **wait 30–60 seconds** and try sending your message again.
-> - You can also open the backend health check URL directly in your browser to trigger the wake-up:
->   ```
->   https://<your-render-service>.onrender.com/
->   ```
-> - Once the server is awake, all subsequent requests will respond instantly.
->
-> This is expected behavior on the free tier and not a bug. To avoid cold starts entirely, consider upgrading to Render's paid plan or migrating to Railway.
+**Backend** (`floatchat-Backend/.env`, or Render → Environment)
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `OPENROUTER_API_KEY` | ✅ | | Key for all AI features |
+| `LLM_MODEL` | | `openrouter/free` | Primary model. The default is OpenRouter's Free Models Router, which picks a currently working free model |
+| `LLM_FALLBACK_MODELS` | | `openrouter/free` | Comma-separated models tried in order if the primary errors, is rate-limited or returns nothing |
+| `ALLOWED_ORIGINS` | | `http://localhost:3000,https://float-chat-kohl.vercel.app` | Comma-separated CORS origins (`*` = any) |
+| `SITE_URL` | | `http://localhost:3000` | Sent to OpenRouter as `HTTP-Referer` |
+| `OPENAI_BASE_URL` | | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint |
+
+**Frontend** (`floatchat-frontend/.env.local`, or Vercel → Environment Variables)
+
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_API_URL` | Backend URL, e.g. `https://<your-service>.onrender.com` |
 
 ---
 
-## 📡 API Reference
+## Deployment
 
-### `POST /chat`
+- **Frontend (Vercel):** import the repo, set **Root Directory** to `floatchat-frontend`, add `NEXT_PUBLIC_API_URL`.
+- **Backend (Render):** new Web Service, **Root Directory** `floatchat-Backend`, build `pip install -r requirements.txt`, start `uvicorn main:app --host 0.0.0.0 --port $PORT`, add `OPENROUTER_API_KEY` (and `ALLOWED_ORIGINS` if your frontend URL differs).
 
-Send a message and receive a streamed AI response.
-
-**Request Body:**
-```json
-{
-  "messages": [
-    { "role": "user", "content": "Hello, who are you?" }
-  ],
-  "model": "openai/gpt-4o"
-}
-```
-
-**Response:** Server-Sent Events (SSE) stream of token chunks.
+> ⚠️ **Free-tier cold starts:** Render's free plan sleeps after 15 minutes idle. The header's **API** indicator shows *WAKING UP* while it boots (30–60 s); the frontend pings `/health` automatically and AI calls show a friendly retry message instead of hanging.
 
 ---
 
-### `GET /models`
+## API reference
 
-Returns a list of available LLM models from OpenRouter.
+All endpoints are JSON. Full interactive docs at `/docs`.
 
----
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Liveness + whether an LLM key is configured |
+| `GET` | `/api-status` | Reachability of OBIS and Open-Meteo |
+| `POST` | `/chat` | `{message, history?, mission?, camera?}` → `{reply, command?}` (`command` = `fly_to` camera move) |
+| `GET` | `/ocean-data` | Globe data layer (`SOURCE`: `live` or `simulated`, cached 15 min) |
+| `POST` | `/sentinel` | AI hazard verdict for one observation |
+| `POST` | `/plan-route` | `{start_lat, start_lng, end_lat, end_lng, vessel_speed?}` → route report |
+| `POST` | `/explain-decision` | Why the chosen route beats the alternatives |
+| `POST` | `/analyze` | Tactical SITREP for a historical storm |
+| `POST` | `/analyze-situation` | Strategic SITREP for the Situation Room map |
+| `POST` | `/species-info` | AI species profile |
+| `POST` | `/species-map` | OBIS occurrence points for a species |
+| `POST` | `/analyze-suitability` | Habitat suitability under a climate/human-pressure scenario |
 
-## 🎨 Screenshots
-
-> Live demo: [float-chat-kohl.vercel.app](https://float-chat-kohl.vercel.app)
-
----
-
-## 🤝 Contributing
-
-Contributions, issues, and feature requests are welcome!
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature-name`
-3. Commit your changes: `git commit -m 'Add your feature'`
-4. Push to the branch: `git push origin feature/your-feature-name`
-5. Open a Pull Request
-
----
-
-## 📄 License
-
-This project is open source and available under the [MIT License](LICENSE).
+The backend is **stateless**: the client sends its active route and camera position with each chat message, so multiple users never see each other's context.
 
 ---
 
-## 👨‍💻 Author
+## Author
 
-**Vedant Dubey**
-- GitHub: [@vedantdubey2407](https://github.com/vedantdubey2407)
-- Project: [FloatChat](https://float-chat-kohl.vercel.app)
-
----
-
-> *Built with ❤️ and a love for the ocean.*
+**Vedant Dubey**: [@vedantdubey2407](https://github.com/vedantdubey2407)

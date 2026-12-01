@@ -1,40 +1,27 @@
-# Environment files
+# Environment files (keep the .env.example templates)
 .env
-.env.local
-.env.*.local
-
-# Next.js
-.next/
-out/
-
-# Node
-node_modules/
-
-# Python
-__pycache__/
-*.pyc
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Python virtual environment
-venv/
-.env
-
-# Python cache
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+.env.*
+!.env.example
 
 # Node / Next.js
 node_modules/
 .next/
+out/
 dist/
 build/
+*.tsbuildinfo
+next-env.d.ts
 
-# OS
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# OS / editors
 .DS_Store
 Thumbs.db
-
+.vscode/
+.idea/

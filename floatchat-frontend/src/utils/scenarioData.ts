@@ -1,10 +1,13 @@
-export const SCENARIO_DATA = {
+import type { TacticalMarker } from '@/types/tactical';
+
+/** Static markers for the War Room "hypothetical" scenarios (hurricane is computed live). */
+export const SCENARIO_DATA: Record<'pirates' | 'suez' | 'arctic', TacticalMarker[]> = {
   pirates: [
     {
       id: "pirate-1",
       lat: 12.5,
       lng: 48.0,
-      type: "PIRATE",
+      type: "PIRACY",
       severity: "CRITICAL",
       label: "Skiff Sighting - Alpha"
     },
@@ -12,7 +15,7 @@ export const SCENARIO_DATA = {
       id: "pirate-2",
       lat: 13.2,
       lng: 49.5,
-      type: "PIRATE",
+      type: "PIRACY",
       severity: "CRITICAL",
       label: "Hijack Attempt"
     },
@@ -20,7 +23,7 @@ export const SCENARIO_DATA = {
       id: "pirate-3",
       lat: 11.8,
       lng: 51.2,
-      type: "PIRATE",
+      type: "PIRACY",
       severity: "MODERATE",
       label: "Suspicious Trawler"
     },
@@ -28,7 +31,7 @@ export const SCENARIO_DATA = {
       id: "pirate-4",
       lat: 14.1,
       lng: 53.4,
-      type: "PIRATE",
+      type: "PIRACY",
       severity: "CRITICAL",
       label: "Skiff Swarm"
     },
@@ -36,7 +39,7 @@ export const SCENARIO_DATA = {
       id: "pirate-5",
       lat: 12.9,
       lng: 47.1,
-      type: "PIRATE",
+      type: "PIRACY",
       severity: "MODERATE",
       label: "Mothership Radar Contact"
     }

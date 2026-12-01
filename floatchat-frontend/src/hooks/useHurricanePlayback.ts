@@ -1,14 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-
-interface TrackPoint {
-  time: string;
-  lat: number;
-  lng: number;
-  wind: number;
-  status: string;
-}
+import { useEffect, useMemo, useState } from 'react';
+import type { ActiveStorm, TrackPoint } from '@/types/tactical';
 
 interface Storm {
   id: string;
@@ -150,43 +143,42 @@ export function useHurricanePlayback() {
   // ✅ FEATURE 1: State for the currently focused storm
   const [focusedStormId, setFocusedStormId] = useState<string | null>(null);
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  /* LOAD DATA */
+  /* LOAD DATA (NOAA HURDAT2, pre-processed into /public/hurricanes.json) */
   useEffect(() => {
     fetch('/hurricanes.json')
-      .then(res => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then(setAllData)
-      .catch(console.error);
+      .catch(() => setLoadError('Could not load the hurricane archive.'));
   }, []);
 
   /* PLAYBACK LOOP */
+  const reachedEnd = currentDate.getFullYear() > selectedYear;
   useEffect(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (!isPlaying) return;
-
-    timerRef.current = setInterval(() => {
-      setCurrentDate(prev => {
-        const next = new Date(prev.getTime() + STEP_MS);
-        if (next.getFullYear() > selectedYear) {
-          setIsPlaying(false);
-          return prev;
-        }
-        return next;
-      });
+    if (!isPlaying || reachedEnd) return;
+    const timer = setInterval(() => {
+      setCurrentDate((prev) => new Date(prev.getTime() + STEP_MS));
     }, playbackSpeed);
+    return () => clearInterval(timer);
+  }, [isPlaying, reachedEnd, playbackSpeed]);
 
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [isPlaying, selectedYear, playbackSpeed]);
-
-  /* RESET ON YEAR CHANGE */
-  useEffect(() => {
-    setCurrentDate(new Date(selectedYear, 5, 1));
+  /* Year change resets the replay (done in the setter instead of an effect) */
+  const changeYear = (year: number) => {
+    setSelectedYear(year);
+    setCurrentDate(new Date(year, 5, 1));
     setIsPlaying(false);
-    setFocusedStormId(null); // Reset focus when year changes
-  }, [selectedYear]);
+    setFocusedStormId(null);
+  };
+
+  const playing = isPlaying && !reachedEnd;
+  const togglePlaying = () => {
+    if (reachedEnd) setCurrentDate(new Date(selectedYear, 5, 1));
+    setIsPlaying((p) => !p || reachedEnd);
+  };
 
   /* AVAILABLE YEARS */
   const availableYears = useMemo(() => {
@@ -195,7 +187,7 @@ export function useHurricanePlayback() {
   }, [allData]);
 
   /* ACTIVE STORMS */
-  const activeStorms = useMemo(() => {
+  const activeStorms = useMemo<ActiveStorm[]>(() => {
     if (!allData || !allData[selectedYear]) return [];
     const t = currentDate.getTime();
 
@@ -225,7 +217,7 @@ export function useHurricanePlayback() {
             lng: p1.lng + (p2.lng - p1.lng) * progress,
             wind,
             category,
-            radius: wind * 0.4,
+            radius: 2 + wind / 25, // degrees; roughly the extent of gale-force winds
             color,
             fullTrack: storm.track
           }];
@@ -250,13 +242,11 @@ export function useHurricanePlayback() {
 
     allData[selectedYear].forEach(s => {
       stormNames.push(s.name);
+      if (s.track.some((p) => p.wind >= 96)) majorHurricanesCount++; // reached Cat 3+
       s.track.forEach(p => {
         if (p.wind > maxWind) {
           maxWind = p.wind;
           strongestStorm = s.name;
-        }
-        if (p.wind >= 96) { // Cat 3+
-          majorHurricanesCount++;
         }
         if (p.lat > 18 && p.lat < 30 && p.lng < -80) regionCounts.Gulf++;
         else if (p.lat < 22 && p.lng > -88 && p.lng < -60) regionCounts.Caribbean++;
@@ -397,10 +387,12 @@ export function useHurricanePlayback() {
   return {
     activeStorms,
     currentDate,
+    setCurrentDate,
     selectedYear,
-    setSelectedYear,
-    isPlaying,
-    setIsPlaying,
+    setSelectedYear: changeYear,
+    isPlaying: playing,
+    togglePlaying,
+    loadError,
     availableYears,
     seasonStats,
     playbackSpeed,
