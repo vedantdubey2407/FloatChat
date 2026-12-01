@@ -48,7 +48,7 @@ GUIDANCE
             max_tokens=500,
         )
     except LLMUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="AI analyst is unavailable.") from exc
+        raise HTTPException(status_code=503, detail=f"AI analyst is unavailable: {exc}. Please retry.") from exc
 
     return {
         "status": "analysis_complete",
@@ -105,5 +105,5 @@ Keep it under 300 words."""
             max_tokens=800,
         )
     except LLMUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="NEXUS AI is unavailable.") from exc
+        raise HTTPException(status_code=503, detail=f"NEXUS AI is unavailable: {exc}. Please retry.") from exc
     return {"analysis": strip_markdown_fence(analysis)}

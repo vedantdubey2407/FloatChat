@@ -25,7 +25,7 @@ interface RequestOptions {
 
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 150_000);
   const onAbort = () => controller.abort();
   opts.signal?.addEventListener('abort', onAbort);
 
