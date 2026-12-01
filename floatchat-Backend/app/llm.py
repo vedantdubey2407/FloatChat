@@ -36,29 +36,40 @@ def get_client() -> AsyncOpenAI:
     return _client
 
 
+# Reasoning models spend tokens "thinking" before answering, so tiny limits can
+# produce empty replies. Free models cost nothing, so keep a generous floor.
+MIN_MAX_TOKENS = 1500
+
+
+async def _complete_once(model: str, messages: list[dict[str, str]], temperature: float, max_tokens: int) -> str:
+    response = await get_client().chat.completions.create(
+        model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
+    )
+    content = (response.choices[0].message.content or "").strip() if response.choices else ""
+    # Some reasoning models wrap their chain of thought in <think> tags
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+    if not content:
+        raise LLMUnavailableError(f"{model} returned an empty response")
+    return content
+
+
 async def complete(
     messages: list[dict[str, str]],
     *,
     temperature: float = 0.2,
     max_tokens: Optional[int] = None,
 ) -> str:
-    """Run a chat completion and return the stripped text content."""
-    client = get_client()
-    kwargs: dict[str, Any] = {"model": settings.llm_model, "messages": messages, "temperature": temperature}
-    if max_tokens:
-        kwargs["max_tokens"] = max_tokens
-    try:
-        response = await client.chat.completions.create(**kwargs)
-    except Exception as exc:  # network errors, rate limits, provider errors
-        logger.warning("LLM call failed: %s", exc)
-        raise LLMUnavailableError(f"LLM request failed: {exc}") from exc
-
-    content = (response.choices[0].message.content or "").strip() if response.choices else ""
-    # Some reasoning models wrap their chain of thought in <think> tags
-    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-    if not content:
-        raise LLMUnavailableError("LLM returned an empty response")
-    return content
+    """Run a chat completion, falling back through settings.llm_models until one answers."""
+    get_client()  # raises early if no API key is configured
+    limit = max(max_tokens or 0, MIN_MAX_TOKENS)
+    errors: list[str] = []
+    for model in settings.llm_models:
+        try:
+            return await _complete_once(model, messages, temperature, limit)
+        except Exception as exc:  # model retired, rate-limited, provider error, empty reply
+            logger.warning("LLM model %s failed: %s", model, exc)
+            errors.append(f"{model}: {exc}")
+    raise LLMUnavailableError("All configured models failed. " + " | ".join(errors)[:500])
 
 
 def extract_json(raw_text: str) -> Optional[dict[str, Any]]:

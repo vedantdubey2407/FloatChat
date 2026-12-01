@@ -24,6 +24,7 @@ async def health() -> dict[str, Any]:
         "version": VERSION,
         "llm_configured": bool(settings.llm_api_key),
         "model": settings.llm_model,
+        "fallback_models": settings.llm_fallback_models,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -41,6 +42,7 @@ async def api_status() -> dict[str, str]:
 
     return {
         "llm": "configured" if settings.llm_api_key else "missing API key",
+        "llm_models": ", ".join(settings.llm_models),
         "obis": await check("https://api.obis.org/v3/taxon/Aurelia%20aurita"),
         "open_meteo_marine": await check(
             "https://marine-api.open-meteo.com/v1/marine?latitude=0&longitude=-30&current=wave_height"

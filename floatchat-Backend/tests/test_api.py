@@ -156,3 +156,52 @@ def test_species_map_skips_llm_for_scientific_names(client, monkeypatch):
     body = client.post("/species-map", json={"query": "Aurelia aurita"}).json()
     assert body["scientific_name"] == "Aurelia aurita"
     assert body["count"] == 2
+
+
+# ---------------------------------------------------------------- model fallback
+
+
+def test_llm_falls_back_to_next_model(monkeypatch):
+    import asyncio
+
+    from app.config import settings
+
+    calls = []
+
+    async def _once(model, messages, temperature, max_tokens):
+        calls.append((model, max_tokens))
+        if model == "dead/model":
+            raise RuntimeError("404 model not found")
+        return f"answer from {model}"
+
+    monkeypatch.setattr(llm, "_complete_once", _once)
+    monkeypatch.setattr(llm, "get_client", lambda: None)
+    monkeypatch.setattr(type(settings), "llm_models", property(lambda self: ["dead/model", "openrouter/free"]))
+
+    result = asyncio.run(llm.complete([{"role": "user", "content": "hi"}], max_tokens=100))
+    assert result == "answer from openrouter/free"
+    assert [c[0] for c in calls] == ["dead/model", "openrouter/free"]
+    assert all(c[1] >= llm.MIN_MAX_TOKENS for c in calls)
+
+
+def test_llm_raises_when_every_model_fails(monkeypatch):
+    import asyncio
+
+    from app.config import settings
+
+    async def _once(model, messages, temperature, max_tokens):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(llm, "_complete_once", _once)
+    monkeypatch.setattr(llm, "get_client", lambda: None)
+    monkeypatch.setattr(type(settings), "llm_models", property(lambda self: ["a/one", "b/two"]))
+
+    with pytest.raises(llm.LLMUnavailableError):
+        asyncio.run(llm.complete([{"role": "user", "content": "hi"}]))
+
+
+def test_default_model_chain_is_deduplicated():
+    from app.config import Settings
+
+    s = Settings(llm_model="openrouter/free", llm_fallback_models=["openrouter/free", "x/y:free"])
+    assert s.llm_models == ["openrouter/free", "x/y:free"]

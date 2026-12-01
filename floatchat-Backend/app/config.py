@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-VERSION = "5.1.0"
+VERSION = "5.2.0"
 
 
 def _split_csv(value: str) -> list[str]:
@@ -23,8 +23,12 @@ class Settings:
     llm_base_url: str = field(
         default_factory=lambda: os.getenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     )
-    llm_model: str = field(
-        default_factory=lambda: os.getenv("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+    # Primary model. "openrouter/free" is OpenRouter's Free Models Router: it picks a
+    # currently-available free model, so a single model being retired can't break the app.
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "openrouter/free").strip())
+    # Tried in order if the primary model errors, is rate-limited or returns nothing
+    llm_fallback_models: list[str] = field(
+        default_factory=lambda: _split_csv(os.getenv("LLM_FALLBACK_MODELS", "openrouter/free"))
     )
     llm_timeout_s: float = field(default_factory=lambda: float(os.getenv("LLM_TIMEOUT_S", "45")))
 
@@ -45,6 +49,12 @@ class Settings:
 
     # Default vessel speed (knots) for route timing
     vessel_speed_kn: float = 20.0
+
+    @property
+    def llm_models(self) -> list[str]:
+        """Primary model followed by fallbacks, without duplicates."""
+        ordered = [self.llm_model, *self.llm_fallback_models]
+        return list(dict.fromkeys(m for m in ordered if m))
 
 
 settings = Settings()

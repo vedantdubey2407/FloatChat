@@ -17,7 +17,7 @@ logger = logging.getLogger("floatchat")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    logger.info("FloatChat API %s starting (model: %s)", VERSION, settings.llm_model)
+    logger.info("FloatChat API %s starting (models: %s)", VERSION, " -> ".join(settings.llm_models))
     if not settings.llm_api_key:
         logger.warning("OPENROUTER_API_KEY is not set: AI features will return 'unavailable'.")
     yield

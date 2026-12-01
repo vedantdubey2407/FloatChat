@@ -30,7 +30,7 @@
 | Hurricane tracks | NOAA HURDAT2 (pre-processed into `public/hurricanes.json`) | 1851–2024 |
 | Species sightings | [OBIS](https://obis.org) | Real occurrence records |
 | Place search | OpenStreetMap Nominatim | Rate-limited to 1 req/s |
-| Text generation | Any [OpenRouter](https://openrouter.ai) model | Route briefings, SITREPs, species profiles, chat |
+| Text generation | [OpenRouter](https://openrouter.ai), `openrouter/free` by default, with automatic fallback | Route briefings, SITREPs, species profiles, chat |
 
 > **Honesty notes:** salinity/oxygen values and the commercial fleet are **simulated** and labelled as such in the UI. All AI text can be wrong; FloatChat is a demo, not a navigation tool.
 
@@ -80,7 +80,7 @@ FloatChat/
 
 ## Running locally
 
-**Prerequisites:** Node.js ≥ 20.9, Python ≥ 3.10, an [OpenRouter API key](https://openrouter.ai/keys) (free models work).
+**Prerequisites:** Node.js ≥ 20.9, Python ≥ 3.10, an [OpenRouter API key](https://openrouter.ai/keys) (the default free models need no credits).
 
 ### 1. Backend
 
@@ -109,7 +109,7 @@ Open http://localhost:3000.
 ### Checks
 
 ```bash
-cd floatchat-Backend && pip install pytest && python -m pytest -q     # 12 offline tests
+cd floatchat-Backend && pip install pytest && python -m pytest -q     # 15 offline tests
 cd floatchat-frontend && npm run lint && npm run typecheck && npm run build
 ```
 
@@ -122,7 +122,8 @@ cd floatchat-frontend && npm run lint && npm run typecheck && npm run build
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `OPENROUTER_API_KEY` | ✅ | | Key for all AI features |
-| `LLM_MODEL` | | `meta-llama/llama-3.3-70b-instruct:free` | Any OpenRouter model id |
+| `LLM_MODEL` | | `openrouter/free` | Primary model. The default is OpenRouter's Free Models Router, which picks a currently working free model |
+| `LLM_FALLBACK_MODELS` | | `openrouter/free` | Comma-separated models tried in order if the primary errors, is rate-limited or returns nothing |
 | `ALLOWED_ORIGINS` | | `http://localhost:3000,https://float-chat-kohl.vercel.app` | Comma-separated CORS origins (`*` = any) |
 | `SITE_URL` | | `http://localhost:3000` | Sent to OpenRouter as `HTTP-Referer` |
 | `OPENAI_BASE_URL` | | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint |
