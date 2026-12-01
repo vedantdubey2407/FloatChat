@@ -168,7 +168,7 @@ async def _fetch_live_samples() -> list[dict[str, Any]]:
     return floats
 
 
-def _simulated_floats(count: int = 200, seed: int = 42) -> list[dict[str, Any]]:
+def _simulated_floats(count: int = 320, seed: int = 42) -> list[dict[str, Any]]:
     """Deterministic synthetic float field (stable between requests) for a denser globe."""
     rng = random.Random(seed)
     floats = []

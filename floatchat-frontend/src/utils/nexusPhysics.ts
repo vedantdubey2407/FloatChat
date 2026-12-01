@@ -15,7 +15,7 @@ function getDistance(p1: GeoPoint, p2: GeoPoint): number {
 }
 
 // 🧠 THE SIMULATION LOOP
-export function runSimulationTick(entities: MaritimeEntity[]): InteractionEvent[] {
+export function runSimulationTick(entities: MaritimeEntity[], now: number = Date.now()): InteractionEvent[] {
   const interactions: InteractionEvent[] = [];
   const ships = entities.filter(e => e.type === 'SHIP');
   const threats = entities.filter(e => e.type !== 'SHIP');
@@ -39,8 +39,8 @@ export function runSimulationTick(entities: MaritimeEntity[]): InteractionEvent[
           entityB: threat.name,
           type: 'COLLISION',
           severityScore: threat.severity === 'CRITICAL' ? 90 : 50,
-          description: `Vessel inside ${threat.name} radius (${Math.round(dist)}nm).`,
-          timestamp: Date.now()
+          description: `${ship.name} is inside ${threat.name} (${Math.round(dist)} nm from centre).`,
+          timestamp: now
         });
       }
 
@@ -55,8 +55,8 @@ export function runSimulationTick(entities: MaritimeEntity[]): InteractionEvent[
             entityB: threat.name,
             type: 'SANCTION_VIOLATION',
             severityScore: 100, // Maximum Severity
-            description: `Sanctioned vessel entered restricted zone ${threat.name}.`,
-            timestamp: Date.now()
+            description: `${ship.name} entered restricted zone ${threat.name}.`,
+            timestamp: now
           });
         } 
         // LOGIC B: PIRACY ZONES (Hostile Area)
@@ -67,8 +67,8 @@ export function runSimulationTick(entities: MaritimeEntity[]): InteractionEvent[
             entityB: threat.name,
             type: 'ZONE_ENTRY',
             severityScore: 75,
-            description: `Vessel entered hostile piracy zone ${threat.name}.`,
-            timestamp: Date.now()
+            description: `${ship.name} entered hostile piracy zone ${threat.name} (${Math.round(dist)} nm from centre).`,
+            timestamp: now
           });
         }
       }

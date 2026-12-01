@@ -1,290 +1,168 @@
 'use client';
 
-import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Globe, { type GlobeMethods } from 'react-globe.gl';
+import { GLOBE_TEXTURES, formatCoord } from '@/lib/geo';
 
-const Globe = dynamic(() => import('react-globe.gl'), { ssr: false });
-
-interface Marker {
+export interface SpeciesMarker {
   lat: number;
   lng: number;
   label?: string;
   color?: string;
   type?: string;
-  size?: number;
-  altitude?: number;
   details?: {
     date?: string;
     dataset?: string;
     institution?: string;
+    year?: number | null;
   };
 }
 
 interface SpeciesGlobeProps {
-  markers: Marker[];
+  markers: SpeciesMarker[];
+  /** Called when the user clicks a sighting (used to choose the habitat-analysis location) */
+  onSelect?: (marker: SpeciesMarker) => void;
 }
 
-export default function SpeciesGlobe({ markers = [] }: SpeciesGlobeProps) {
-  const globeEl = useRef<any>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
-  const [hoveredMarker, setHoveredMarker] = useState<Marker | null>(null);
-  const [selectedMarker, setSelectedMarker] = useState<Marker | null>(null);
-  const [autoRotate, setAutoRotate] = useState(true);
-  const [isInitialized, setIsInitialized] = useState(false);
-  const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0 });
-  const [isGlobeVisible, setIsGlobeVisible] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  
-  // Helper function to format coordinates with N/S/E/W
-  const formatCoordinate = (lat: number, lng: number) => {
-    const latDir = lat >= 0 ? 'N' : 'S';
-    const lngDir = lng >= 0 ? 'E' : 'W';
-    return {
-      lat: `${Math.abs(lat).toFixed(2)}°${latDir}`,
-      lng: `${Math.abs(lng).toFixed(2)}°${lngDir}`
-    };
+function centroid(markers: SpeciesMarker[]) {
+  // Average on the unit sphere so points either side of the antimeridian don't cancel out
+  let x = 0, y = 0, z = 0;
+  for (const m of markers) {
+    const φ = (m.lat * Math.PI) / 180, λ = (m.lng * Math.PI) / 180;
+    x += Math.cos(φ) * Math.cos(λ);
+    y += Math.cos(φ) * Math.sin(λ);
+    z += Math.sin(φ);
+  }
+  return {
+    lat: (Math.atan2(z, Math.hypot(x, y)) * 180) / Math.PI,
+    lng: (Math.atan2(y, x) * 180) / Math.PI,
   };
+}
 
-  // 1. ROBUST RESIZING with ResizeObserver guard
+export default function SpeciesGlobe({ markers, onSelect }: SpeciesGlobeProps) {
+  const globeEl = useRef<GlobeMethods | undefined>(undefined);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [ready, setReady] = useState(false);
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [selected, setSelected] = useState<SpeciesMarker | null>(null);
+
   useEffect(() => {
-    if (!containerRef.current) return;
-
-    if (typeof ResizeObserver === 'undefined') {
-      // Fallback for browsers without ResizeObserver
-      const updateDimensions = () => {
-        if (containerRef.current) {
-          const { width, height } = containerRef.current.getBoundingClientRect();
-          if (width > 0 && height > 0) {
-            setDimensions({ width, height });
-          }
-        }
-      };
-      
-      updateDimensions();
-      window.addEventListener('resize', updateDimensions);
-      return () => window.removeEventListener('resize', updateDimensions);
-    }
-
-    const resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setDimensions((prev) => {
-            if (prev.width === width && prev.height === height) return prev;
-            return { width, height };
-          });
-        }
-      }
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setSize({ width: Math.round(width), height: Math.round(height) });
     });
-
-    resizeObserver.observe(containerRef.current);
-    return () => resizeObserver.disconnect();
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
-  // 2. Process markers
-  const processedMarkers = useMemo(() => {
-    if (!markers || markers.length === 0) return [];
-    
-    return markers.map((marker, index) => {
-      let color = marker.color || '#00ffcc';
-      let size = marker.size || 0.5;
-      
-      return {
-        ...marker,
-        color,
-        size,
-        altitude: 0.01 + (index % 5) * 0.005,
-      };
-    });
-  }, [markers]);
+  const center = useMemo(() => (markers.length ? centroid(markers) : null), [markers]);
 
-  // 3. Initialize Globe Controls
+  // Rotation controls
   useEffect(() => {
-    if (!globeEl.current || !isInitialized) return;
-    
-    const controls = globeEl.current.controls();
-    if (controls) {
-      controls.autoRotate = autoRotate;
-      controls.autoRotateSpeed = 0.5;
-      controls.enableDamping = true;
-      controls.dampingFactor = 0.1;
-      controls.minDistance = 200;
-      controls.maxDistance = 4000;
-    }
-  }, [autoRotate, isInitialized]);
+    const controls = ready ? globeEl.current?.controls() : undefined;
+    if (!controls) return;
+    controls.autoRotate = autoRotate;
+    controls.autoRotateSpeed = 0.5;
+  }, [autoRotate, ready]);
 
-  // 4. Auto-Center when markers change
+  // Re-centre when the data changes
   useEffect(() => {
-    if (globeEl.current && processedMarkers.length > 0 && dimensions.width > 0 && isInitialized) {
-      const avgLat = processedMarkers.reduce((sum, m) => sum + m.lat, 0) / processedMarkers.length;
-      const avgLng = processedMarkers.reduce((sum, m) => sum + m.lng, 0) / processedMarkers.length;
-      
-      setTimeout(() => {
-        globeEl.current.pointOfView({ lat: avgLat, lng: avgLng, altitude: 2.0 }, 2000);
-      }, 500);
-    }
-  }, [processedMarkers, dimensions, isInitialized]);
+    if (ready && center) globeEl.current?.pointOfView({ ...center, altitude: 2.0 }, 1500);
+  }, [center, ready]);
 
-  // 5. Handlers
-  const handleMarkerClick = useCallback((marker: Marker) => {
-    setSelectedMarker(marker);
-    if (globeEl.current) {
-      globeEl.current.pointOfView({ lat: marker.lat, lng: marker.lng, altitude: 1.5 }, 1000);
-    }
-  }, []);
-
-  const handleGlobeReady = useCallback(() => {
-    setIsInitialized(true);
-    setTimeout(() => setIsGlobeVisible(true), 300);
-  }, []);
-
-  // Tooltip tracking
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (hoveredMarker) {
-        setTooltipPosition({ x: e.clientX, y: e.clientY });
-      }
-    };
-    window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
-  }, [hoveredMarker]);
-
-  // Don't render if dimensions are zero
-  const shouldRenderGlobe = dimensions.width > 0 && dimensions.height > 0;
+  const handleClick = useCallback(
+    (d: object) => {
+      const marker = d as SpeciesMarker;
+      setSelected(marker);
+      setAutoRotate(false);
+      onSelect?.(marker);
+      globeEl.current?.pointOfView({ lat: marker.lat, lng: marker.lng, altitude: 1.5 }, 1000);
+    },
+    [onSelect],
+  );
 
   return (
-    <div 
-      ref={containerRef} 
-      className="w-full h-full relative"
-      style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
-      onMouseDown={() => setIsDragging(true)}
-      onMouseUp={() => setIsDragging(false)}
-      onMouseLeave={() => setIsDragging(false)}
-    >
-      <div className="absolute top-2 left-2 z-10 text-[10px] text-slate-500 font-mono pointer-events-none">
-        {processedMarkers.length} POINTS {autoRotate ? '• ROTATING' : ''}
+    <div ref={containerRef} className="w-full h-full relative">
+      <div className="absolute top-14 left-4 z-10 text-[10px] text-slate-400 font-mono pointer-events-none">
+        {markers.length} SIGHTINGS{autoRotate ? ' · ROTATING' : ''}
       </div>
-      
-      {shouldRenderGlobe ? (
-        <div className={`w-full h-full transition-opacity duration-700 ${isGlobeVisible ? 'opacity-100' : 'opacity-0'}`}>
-          <Globe
-            ref={globeEl}
-            width={dimensions.width}
-            height={dimensions.height}
-            backgroundColor="rgba(0,0,0,0)"
-            globeImageUrl="//unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
-            bumpImageUrl="//unpkg.com/three-globe/example/img/earth-topology.png"
-            backgroundImageUrl="//unpkg.com/three-globe/example/img/night-sky.png"
-            
-            showAtmosphere={true}
-            atmosphereColor="#3b82f6"
-            atmosphereAltitude={0.15}
-            
-            pointsData={processedMarkers}
-            pointLat="lat"
-            pointLng="lng"
-            pointColor="color"
-            pointRadius="size"
-            pointAltitude="altitude"
-            pointResolution={16}
-            
-            onPointClick={(point) => handleMarkerClick(point as Marker)}
-            onPointHover={(point) => setHoveredMarker(point as Marker | null)}
-            onGlobeClick={() => setSelectedMarker(null)}
-            onGlobeReady={handleGlobeReady}
-          />
-        </div>
-      ) : (
-        <div className="w-full h-full flex items-center justify-center">
-          <div className="text-center">
-            <div className="w-12 h-12 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mx-auto mb-4" />
-            <p className="text-sm text-slate-500">Initializing globe...</p>
-          </div>
-        </div>
+
+      {size.width > 0 && (
+        <Globe
+          ref={globeEl}
+          width={size.width}
+          height={size.height}
+          backgroundColor="rgba(0,0,0,0)"
+          globeImageUrl={GLOBE_TEXTURES.earth}
+          bumpImageUrl={GLOBE_TEXTURES.bump}
+          atmosphereColor="#3b82f6"
+          atmosphereAltitude={0.15}
+          pointsData={markers}
+          pointColor={(d: object) => (d as SpeciesMarker).color ?? '#00ffcc'}
+          pointRadius={0.45}
+          pointAltitude={0.01}
+          pointResolution={8}
+          pointsMerge={false}
+          pointLabel={(d: object) => {
+            const m = d as SpeciesMarker;
+            return `${formatCoord(m.lat, m.lng)}${m.details?.date ? ` · ${m.details.date.slice(0, 10)}` : ''}`;
+          }}
+          onPointClick={handleClick}
+          onGlobeReady={() => setReady(true)}
+        />
       )}
 
-      {/* Controls Overlay */}
-      <div className="absolute top-4 right-4 z-20 flex flex-col gap-2">
+      <div className="absolute top-14 right-4 z-20 flex flex-col gap-2">
         <button
-          onClick={() => setAutoRotate(!autoRotate)}
-          className="p-2 rounded-lg bg-slate-900/80 backdrop-blur border border-slate-700 text-slate-300 hover:text-white transition-colors"
-          title="Toggle Rotation"
+          type="button"
+          onClick={() => setAutoRotate((r) => !r)}
+          className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 text-slate-300 hover:text-white"
+          aria-label={autoRotate ? 'Pause rotation' : 'Resume rotation'}
         >
           {autoRotate ? '⏸️' : '▶️'}
         </button>
         <button
-          onClick={() => {
-             if (globeEl.current && processedMarkers.length > 0) {
-               const avgLat = processedMarkers.reduce((sum, m) => sum + m.lat, 0) / processedMarkers.length;
-               const avgLng = processedMarkers.reduce((sum, m) => sum + m.lng, 0) / processedMarkers.length;
-               globeEl.current.pointOfView({ lat: avgLat, lng: avgLng, altitude: 2.5 }, 1000);
-             }
-          }}
-          className="p-2 rounded-lg bg-slate-900/80 backdrop-blur border border-slate-700 text-slate-300 hover:text-white transition-colors"
-          title="Center View"
+          type="button"
+          onClick={() => center && globeEl.current?.pointOfView({ ...center, altitude: 2.5 }, 1000)}
+          className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 text-slate-300 hover:text-white"
+          aria-label="Centre view"
         >
           🔄
         </button>
       </div>
 
-      {/* Tooltip */}
-      {hoveredMarker && !isDragging && (
-        <div 
-          className="fixed z-50 pointer-events-none bg-slate-900/95 border border-teal-500/50 rounded-lg p-3 shadow-2xl backdrop-blur-md"
-          style={{ left: tooltipPosition.x + 15, top: tooltipPosition.y - 40 }}
-        >
-          <div className="flex items-center gap-2 mb-1">
-             <div className="w-2 h-2 rounded-full" style={{ backgroundColor: hoveredMarker.color }}></div>
-             <span className="text-xs font-bold text-teal-100">Observation</span>
-          </div>
-          <div className="text-[10px] text-slate-400 font-mono">
-            {formatCoordinate(hoveredMarker.lat, hoveredMarker.lng).lat}, {formatCoordinate(hoveredMarker.lat, hoveredMarker.lng).lng}
-          </div>
-          {hoveredMarker.details?.date && (
-             <div className="text-[10px] text-slate-500 border-t border-white/10 mt-1 pt-1">
-                {new Date(hoveredMarker.details.date).toLocaleDateString()}
-             </div>
-          )}
-        </div>
-      )}
-
-      {/* Selected Marker Card */}
-      {selectedMarker && (
-        <div className="absolute bottom-4 left-4 z-20 w-64 bg-slate-900/90 backdrop-blur border border-teal-500/30 rounded-xl p-4 shadow-2xl animate-in slide-in-from-bottom-2">
+      {selected && (
+        <div className="absolute top-28 left-4 z-20 w-60 bg-slate-900/90 backdrop-blur border border-teal-500/30 rounded-xl p-3 shadow-2xl animate-fade-in">
           <div className="flex justify-between items-start mb-2">
-            <h3 className="text-sm font-bold text-teal-300">Observation Data</h3>
-            <button onClick={() => setSelectedMarker(null)} className="text-slate-500 hover:text-white">✕</button>
+            <h3 className="text-sm font-bold text-teal-300">Sighting</h3>
+            <button type="button" onClick={() => setSelected(null)} className="text-slate-500 hover:text-white" aria-label="Close">
+              ✕
+            </button>
           </div>
-          <div className="space-y-1.5 text-xs text-slate-300">
-            <div className="flex justify-between border-b border-white/5 pb-1">
-                <span className="text-slate-500">Latitude</span>
-                <span className="font-mono">{formatCoordinate(selectedMarker.lat, selectedMarker.lng).lat}</span>
+          <dl className="space-y-1 text-xs text-slate-300">
+            <div className="flex justify-between gap-2">
+              <dt className="text-slate-500">Position</dt>
+              <dd className="font-mono">{formatCoord(selected.lat, selected.lng)}</dd>
             </div>
-            <div className="flex justify-between border-b border-white/5 pb-1">
-                <span className="text-slate-500">Longitude</span>
-                <span className="font-mono">{formatCoordinate(selectedMarker.lat, selectedMarker.lng).lng}</span>
-            </div>
-            {selectedMarker.details?.date && (
-                <div className="flex justify-between">
-                    <span className="text-slate-500">Date</span>
-                    <span>{selectedMarker.details.date}</span>
-                </div>
+            {selected.details?.date && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-500">Date</dt>
+                <dd>{selected.details.date.slice(0, 10)}</dd>
+              </div>
             )}
-            {selectedMarker.details?.dataset && (
-                <div className="flex justify-between">
-                    <span className="text-slate-500">Dataset</span>
-                    <span className="text-teal-400">{selectedMarker.details.dataset}</span>
-                </div>
+            {selected.details?.dataset && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-500">Dataset</dt>
+                <dd className="text-teal-400 truncate" title={selected.details.dataset}>
+                  {selected.details.dataset}
+                </dd>
+              </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Loading State */}
-      {!isInitialized && shouldRenderGlobe && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/20 backdrop-blur-[2px] z-40">
-           <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
+          </dl>
+          {onSelect && <p className="mt-2 text-[10px] text-slate-500">Habitat analysis will use this location.</p>}
         </div>
       )}
     </div>
