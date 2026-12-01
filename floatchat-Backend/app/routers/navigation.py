@@ -36,8 +36,8 @@ Reply with a verdict NORMAL, WARNING or CRITICAL in bold, then one sentence of e
             temperature=0.1,
             max_tokens=150,
         )
-    except LLMUnavailableError:
-        return {"alert": "⚠️ Sentinel analysis is unavailable right now."}
+    except LLMUnavailableError as exc:
+        return {"alert": f"⚠️ Sentinel analysis is unavailable: {exc}."}
     return {"alert": alert}
 
 
@@ -110,7 +110,7 @@ Return ONLY JSON in exactly this shape:
             max_tokens=900,
         )
     except LLMUnavailableError as exc:
-        raise HTTPException(status_code=503, detail="Route analysis AI is unavailable.") from exc
+        raise HTTPException(status_code=503, detail=f"Route analysis AI is unavailable: {exc}. Please retry.") from exc
 
     report = extract_json(raw)
     if not report:

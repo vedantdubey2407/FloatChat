@@ -164,6 +164,11 @@ def test_species_map_skips_llm_for_scientific_names(client, monkeypatch):
 def test_llm_falls_back_to_next_model(monkeypatch):
     import asyncio
 
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(llm.asyncio, "sleep", _no_sleep)
+
     from app.config import settings
 
     calls = []
@@ -171,7 +176,7 @@ def test_llm_falls_back_to_next_model(monkeypatch):
     async def _once(model, messages, temperature, max_tokens):
         calls.append((model, max_tokens))
         if model == "dead/model":
-            raise RuntimeError("404 model not found")
+            raise RuntimeError("provider error")
         return f"answer from {model}"
 
     monkeypatch.setattr(llm, "_complete_once", _once)
@@ -180,12 +185,18 @@ def test_llm_falls_back_to_next_model(monkeypatch):
 
     result = asyncio.run(llm.complete([{"role": "user", "content": "hi"}], max_tokens=100))
     assert result == "answer from openrouter/free"
-    assert [c[0] for c in calls] == ["dead/model", "openrouter/free"]
+    # The dead model is retried, then the fallback answers
+    assert [c[0] for c in calls] == ["dead/model"] * llm.ATTEMPTS_PER_MODEL + ["openrouter/free"]
     assert all(c[1] >= llm.MIN_MAX_TOKENS for c in calls)
 
 
 def test_llm_raises_when_every_model_fails(monkeypatch):
     import asyncio
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(llm.asyncio, "sleep", _no_sleep)
 
     from app.config import settings
 
@@ -205,3 +216,10 @@ def test_default_model_chain_is_deduplicated():
 
     s = Settings(llm_model="openrouter/free", llm_fallback_models=["openrouter/free", "x/y:free"])
     assert s.llm_models == ["openrouter/free", "x/y:free"]
+
+
+def test_route_503_explains_reason(client, monkeypatch, fake_conditions):
+    mock_llm(monkeypatch, llm.LLMUnavailableError("the free model is rate-limited right now"))
+    res = client.post("/plan-route", json={"start_lat": 0, "start_lng": 0, "end_lat": 10, "end_lng": 10})
+    assert res.status_code == 503
+    assert "rate-limited" in res.json()["detail"]

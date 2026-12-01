@@ -79,7 +79,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
         raw_reply = await complete(messages, temperature=0.2, max_tokens=400)
     except LLMUnavailableError as exc:
         logger.warning("Chat unavailable: %s", exc)
-        return ChatResponse(reply="⚠️ The AI assistant is unavailable right now. Please try again in a moment.")
+        return ChatResponse(reply=f"⚠️ The AI assistant is unavailable: {exc}. Please try again in a moment.")
 
     lookup = LOOKUP_RE.search(raw_reply)
     if lookup:
